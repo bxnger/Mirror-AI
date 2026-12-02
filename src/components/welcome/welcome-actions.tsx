@@ -23,7 +23,7 @@ export function WelcomeActions() {
     <div className="grid gap-3">
       <div className="flex flex-col gap-2.5 sm:flex-row">
         {hasProfile ? (
-          <ButtonLink href="/twin" variant="primary" size="lg" iconRight={<ArrowRight />}>
+          <ButtonLink href="/today" variant="primary" size="lg" iconRight={<ArrowRight />}>
             {t.welcome.continue}
           </ButtonLink>
         ) : (
@@ -35,7 +35,7 @@ export function WelcomeActions() {
           variant="secondary"
           size="lg"
           onClick={() => {
-            if (state?.isDemo) router.push("/twin");
+            if (state?.isDemo) router.push("/today");
             else startDemo(getActiveLocale());
           }}
         >

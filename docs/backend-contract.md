@@ -68,3 +68,11 @@ adapts to the real API below. Nothing in `backend/` was changed.
 - `PATCH /reality-checks/{id}` if editing check-ins should be possible.
 - Auth or user scoping before any public deployment (today any id is readable).
 - CORS is only needed if the frontend and backend are deployed on different origins without a proxy.
+
+## Pending contracts needed by the frontend (Today / Recovery P1 / Auth)
+UI states exist as dev-only mock-ups (`/dev/recovery-p1`, `/dev/auth`); nothing is wired until these exist:
+1. **Recovery apply**: create a pending recovery proposal from a preview request for a backend plan (`recovery_reschedule`), accept/reject, response with the new plan revision. Plan task ids must be backend ids.
+2. **Plan revisions**: list revisions (number, kind initial/recovery/rollback, created_at, current), rollback endpoint, and a version/etag so the UI can detect a **stale preview** (409 with a distinct code).
+3. **Pause/resume** of a plan (state + endpoint), or confirmation that "paused" is only a preview status.
+4. **Today**: tasks already carry `day_of_week`; an exam/mock date field on the profile would replace the horizon approximation used by `/start`.
+5. **Auth**: register/login/logout/refresh endpoints, session transport (httpOnly cookie preferred, no tokens in localStorage), error codes (invalid credentials, email taken, rate limited, expired), and how existing anonymous `remote-user` data is claimed after sign-up.

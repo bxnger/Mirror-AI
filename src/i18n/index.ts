@@ -97,6 +97,7 @@ export function formatNumber(n: number, maxFraction = 1) {
 }
 
 const KK_MONTHS = ["қаңтар", "ақпан", "наурыз", "сәуір", "мамыр", "маусым", "шілде", "тамыз", "қыркүйек", "қазан", "қараша", "желтоқсан"];
+const KK_WEEKDAYS = ["жексенбі", "дүйсенбі", "сейсенбі", "сәрсенбі", "бейсенбі", "жұма", "сенбі"];
 const KK_MONTHS_SHORT = ["қаң.", "ақп.", "нау.", "сәу.", "мам.", "мау.", "шіл.", "там.", "қыр.", "қаз.", "қар.", "жел."];
 
 /**
@@ -110,6 +111,7 @@ function formatKk(d: Date, opts: Intl.DateTimeFormatOptions): string {
   parts.push(month);
   if (opts.year) parts.push(`${d.getFullYear()} ж.`);
   let out = parts.join(" ");
+  if (opts.weekday) out = `${KK_WEEKDAYS[d.getDay()]}, ${out}`;
   if (opts.hour) {
     out += `, ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   }

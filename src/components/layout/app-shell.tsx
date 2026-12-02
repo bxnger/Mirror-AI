@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
 import { Logo } from "@/components/brand/logo";
 import { ButtonLink, Button } from "@/components/ui/button";
-import { IconBranch, IconPlan, IconReality, IconTwin, Pencil, Reset, Play } from "@/components/ui/icons";
+import { Clock, IconBranch, IconPlan, IconReality, IconTwin, Pencil, Reset, Play } from "@/components/ui/icons";
 import { API_MODE } from "@/lib/api";
 import { disconnect, ensureSynced } from "@/lib/remote/session";
 import { remoteActive } from "@/lib/store/commands";
@@ -28,10 +28,18 @@ interface NavItem {
 /** Built at render time so labels follow the active language. */
 function navItems(): NavItem[] {
   return [
-    { href: "/twin", label: t.nav.twin, hint: t.nav.twinHint, step: "01", icon: IconTwin },
-    { href: "/lab", label: t.nav.lab, hint: t.nav.labHint, step: "02", icon: IconBranch },
-    { href: "/plan", label: t.nav.plan, hint: t.nav.planHint, step: "03", icon: IconPlan },
-    { href: "/reality", label: t.nav.reality, hint: t.nav.realityHint, step: "04", icon: IconReality },
+    { href: "/today", label: t.nav.today, hint: t.nav.todayHint, step: "01", icon: Clock },
+    { href: "/plan", label: t.nav.plan, hint: t.nav.planNavHint, step: "02", icon: IconPlan },
+    { href: "/reality", label: t.nav.progress, hint: t.nav.progressHint, step: "03", icon: IconReality },
+    { href: "/twin", label: t.nav.twin, hint: t.nav.twinNavHint, step: "04", icon: IconTwin },
+  ];
+}
+
+/** Secondary tools — still one click away, but not part of the daily loop. */
+function toolItems() {
+  return [
+    { href: "/lab", label: t.nav.lab, hint: t.nav.labHint, icon: IconBranch },
+    { href: "/recover", label: t.nav.recovery, hint: t.nav.recoveryHint, icon: Reset },
   ];
 }
 
@@ -40,6 +48,7 @@ function useStatus() {
   const progress = s?.plan ? summarize(s.plan.tasks) : null;
   const hasCheckIns = Boolean(s?.plan && s.checkIns.some((c) => c.planId === s.plan!.id));
   return {
+    "/today": "todo",
     "/twin": s?.profile ? "done" : "todo",
     "/lab": s?.selectedPath ? "done" : s?.decision ? "active" : "todo",
     "/plan": progress && progress.total > 0 ? (progress.done === progress.total ? "done" : "active") : "todo",
@@ -160,6 +169,28 @@ function SideNav() {
             );
           })}
         </ol>
+        <p className="eyebrow px-2 pb-2 pt-6">{t.nav.tools}</p>
+        <ul className="grid gap-0.5">
+          {toolItems().map((item) => {
+            const active = pathname === item.href;
+            const Icon = item.icon;
+            return (
+              <li key={item.href}>
+                <Link
+                  href={item.href}
+                  aria-current={active ? "page" : undefined}
+                  className={cn("flex items-center gap-3 rounded-[10px] px-3 py-2", active ? "bg-surface-2 text-ink" : "text-ink-2 hover:bg-surface")}
+                >
+                  <Icon size={14} />
+                  <span className="min-w-0">
+                    <span className="block truncate text-[13.5px]">{item.label}</span>
+                    <span className="block truncate text-[11.5px] text-ink-3">{item.hint}</span>
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
       </nav>
 
       <div className="grid gap-1 border-t border-line p-3">
