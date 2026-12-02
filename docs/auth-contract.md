@@ -1,7 +1,7 @@
 # Accounts & authorization — contract (P1)
 
-Status: **design for implementation** on `feat/accounts-auth`. Backend only; the frontend still works unchanged in
-development (see §6 "Modes").
+Status: **implemented and tested** on `feat/accounts-auth` (`backend/app/auth_api.py`, `backend/app/services/auth.py`,
+`backend/tests/test_auth.py`). Backend only; the frontend still works unchanged in development (see §6 "Modes").
 
 ## 1. Model
 

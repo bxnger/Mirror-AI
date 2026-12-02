@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import demo
+from . import auth_api, demo
 from . import models as m
 from . import recovery_schemas as rs
 from . import schemas as s
@@ -26,6 +26,7 @@ FRONTEND_DIR = Path(__file__).resolve().parents[1] / "web"
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    get_settings().validate()
     init_db()
     yield
 
@@ -64,10 +65,18 @@ async def limit_recovery_body(request: Request, call_next):
 
 @app.exception_handler(LoopError)
 async def loop_error_handler(_: Request, exc: LoopError):
-    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message, "stage": exc.stage})
+    return JSONResponse(status_code=exc.status_code, headers=exc.headers,
+                        content={"detail": exc.message, "stage": exc.stage, "code": exc.code})
 
 
 api = APIRouter(prefix="/api")
+# Every route with {user_id} lives here: ownership is checked before the handler runs (see auth_api).
+private = APIRouter(prefix="/api", dependencies=[Depends(auth_api.enforce_user_access)])
+
+
+def require_demo_enabled() -> None:
+    if not get_settings().demo_enabled:
+        raise LoopError("Demo is disabled on this server.", status_code=404, code="not_found")
 
 
 # ----------------------------------------------------------------- recovery preview (stateless, no user, no DB)
@@ -92,9 +101,10 @@ def today() -> date:
 
 
 def get_user(user_id: int, db: Session) -> m.User:
+    """Lookup only: ownership was already enforced by the `private` router dependency."""
     user = db.get(m.User, user_id)
     if user is None:
-        raise LoopError("Пользователь не найден.", status_code=404)
+        raise LoopError("Пользователь не найден.", status_code=404, code="not_found")
     return user
 
 
@@ -117,17 +127,21 @@ def health(db: Session = Depends(get_db)):
 
 @api.post("/users", status_code=201)
 def create_user(body: s.UserIn, db: Session = Depends(get_db)):
+    """Legacy anonymous user (development only). Real users register via POST /api/auth/register."""
+    if get_settings().auth_required:
+        raise LoopError("Anonymous users are disabled; register an account.", stage="auth",
+                        status_code=403, code="legacy_users_disabled")
     user = loop.create_user(db, body.name, body.country)
     db.commit()
     return {"id": user.id, "name": user.name, "country": user.country, "is_demo": user.is_demo}
 
 
-@api.get("/users/{user_id}")
+@private.get("/users/{user_id}")
 def read_user(user_id: int, db: Session = Depends(get_db)):
     return twin.twin_view(db, get_user(user_id, db))
 
 
-@api.put("/users/{user_id}/current-self")
+@private.put("/users/{user_id}/current-self")
 def put_current_self(user_id: int, body: s.CurrentSelfIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     loop.upsert_current_profile(db, user, body.model_dump(exclude_none=True))
@@ -135,7 +149,7 @@ def put_current_self(user_id: int, body: s.CurrentSelfIn, db: Session = Depends(
     return twin.twin_view(db, user)["current_self"]
 
 
-@api.put("/users/{user_id}/future-self")
+@private.put("/users/{user_id}/future-self")
 def put_future_self(user_id: int, body: s.FutureSelfIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     loop.upsert_future_profile(db, user, body.model_dump(exclude_none=True))
@@ -143,12 +157,12 @@ def put_future_self(user_id: int, body: s.FutureSelfIn, db: Session = Depends(ge
     return twin.twin_view(db, user)["future_self"]
 
 
-@api.get("/users/{user_id}/twin")
+@private.get("/users/{user_id}/twin")
 def read_twin(user_id: int, db: Session = Depends(get_db)):
     return twin.twin_view(db, get_user(user_id, db))
 
 
-@api.post("/users/{user_id}/goals", status_code=201)
+@private.post("/users/{user_id}/goals", status_code=201)
 def create_goal(user_id: int, body: s.GoalIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     data = body.model_dump()
@@ -159,13 +173,13 @@ def create_goal(user_id: int, body: s.GoalIn, db: Session = Depends(get_db)):
     return twin.goal_snapshot(goal)
 
 
-@api.get("/users/{user_id}/goals")
+@private.get("/users/{user_id}/goals")
 def list_goals(user_id: int, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     return [twin.goal_snapshot(g) for g in twin.active_goals(user)]
 
 
-@api.put("/users/{user_id}/goals/{goal_id}/current")
+@private.put("/users/{user_id}/goals/{goal_id}/current")
 def put_current_state(user_id: int, goal_id: int, body: s.StateIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     loop.update_current_state(db, user, loop.get_goal(db, user, goal_id), body.model_dump())
@@ -173,7 +187,7 @@ def put_current_state(user_id: int, goal_id: int, body: s.StateIn, db: Session =
     return twin.goal_snapshot(loop.get_goal(db, user, goal_id))
 
 
-@api.put("/users/{user_id}/goals/{goal_id}/target")
+@private.put("/users/{user_id}/goals/{goal_id}/target")
 def put_target(user_id: int, goal_id: int, body: s.TargetUpdateIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     loop.update_target(db, user, loop.get_goal(db, user, goal_id), body.model_dump(exclude_unset=True))
@@ -181,7 +195,7 @@ def put_target(user_id: int, goal_id: int, body: s.TargetUpdateIn, db: Session =
     return twin.goal_snapshot(loop.get_goal(db, user, goal_id))
 
 
-@api.put("/users/{user_id}/milestones/{milestone_id}")
+@private.put("/users/{user_id}/milestones/{milestone_id}")
 def put_milestone(user_id: int, milestone_id: int, body: s.MilestoneToggleIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     ms = loop.set_milestone(db, user, milestone_id, body.done)
@@ -189,7 +203,7 @@ def put_milestone(user_id: int, milestone_id: int, body: s.MilestoneToggleIn, db
     return {"id": ms.id, "title": ms.title, "done": ms.done}
 
 
-@api.get("/users/{user_id}/gap")
+@private.get("/users/{user_id}/gap")
 def read_gap(user_id: int, db: Session = Depends(get_db)):
     return twin.gap_for_user(db, get_user(user_id, db), today())
 
@@ -197,7 +211,7 @@ def read_gap(user_id: int, db: Session = Depends(get_db)):
 # ----------------------------------------------------------------- simulate: what if lab
 
 
-@api.post("/users/{user_id}/scenarios", status_code=201)
+@private.post("/users/{user_id}/scenarios", status_code=201)
 def create_scenario(user_id: int, body: s.ScenarioIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     sc = loop.create_scenario(db, user, body.name, [a.model_dump() for a in body.allocations], body.description)
@@ -205,14 +219,14 @@ def create_scenario(user_id: int, body: s.ScenarioIn, db: Session = Depends(get_
     return out.scenario_out(sc)
 
 
-@api.get("/users/{user_id}/scenarios")
+@private.get("/users/{user_id}/scenarios")
 def list_scenarios(user_id: int, db: Session = Depends(get_db)):
     get_user(user_id, db)
     rows = db.scalars(select(m.Scenario).where(m.Scenario.user_id == user_id).order_by(m.Scenario.id)).all()
     return [out.scenario_out(sc) for sc in rows]
 
 
-@api.post("/users/{user_id}/whatif/compare", status_code=201)
+@private.post("/users/{user_id}/whatif/compare", status_code=201)
 def compare(user_id: int, body: s.CompareIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     comp = loop.compare_scenarios(db, user, body.scenario_ids, today())
@@ -220,7 +234,7 @@ def compare(user_id: int, body: s.CompareIn, db: Session = Depends(get_db)):
     return out.comparison_out(comp)
 
 
-@api.get("/users/{user_id}/comparisons/{comparison_id}")
+@private.get("/users/{user_id}/comparisons/{comparison_id}")
 def read_comparison(user_id: int, comparison_id: int, db: Session = Depends(get_db)):
     comp = db.get(m.ScenarioComparison, comparison_id)
     if comp is None or comp.user_id != user_id:
@@ -231,7 +245,7 @@ def read_comparison(user_id: int, comparison_id: int, db: Session = Depends(get_
 # ----------------------------------------------------------------- decide
 
 
-@api.post("/users/{user_id}/decisions", status_code=201)
+@private.post("/users/{user_id}/decisions", status_code=201)
 def create_decision(user_id: int, body: s.DecisionIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     d = loop.decide(db, user, body.scenario_id, body.comparison_id, body.rationale)
@@ -239,7 +253,7 @@ def create_decision(user_id: int, body: s.DecisionIn, db: Session = Depends(get_
     return out.decision_out(d)
 
 
-@api.get("/users/{user_id}/decisions")
+@private.get("/users/{user_id}/decisions")
 def list_decisions(user_id: int, db: Session = Depends(get_db)):
     get_user(user_id, db)
     rows = db.scalars(select(m.Decision).where(m.Decision.user_id == user_id).order_by(m.Decision.id)).all()
@@ -249,7 +263,7 @@ def list_decisions(user_id: int, db: Session = Depends(get_db)):
 # ----------------------------------------------------------------- execute
 
 
-@api.post("/users/{user_id}/plans", status_code=201)
+@private.post("/users/{user_id}/plans", status_code=201)
 def generate_plan(user_id: int, body: s.PlanIn | None = None, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     plan = planner.generate_plan(db, user, body.week_start if body else None)
@@ -257,7 +271,7 @@ def generate_plan(user_id: int, body: s.PlanIn | None = None, db: Session = Depe
     return out.plan_out(plan)
 
 
-@api.get("/users/{user_id}/plans")
+@private.get("/users/{user_id}/plans")
 def list_plans(user_id: int, db: Session = Depends(get_db)):
     get_user(user_id, db)
     rows = db.scalars(select(m.Plan).where(m.Plan.user_id == user_id).order_by(m.Plan.id)).all()
@@ -271,12 +285,12 @@ def _get_plan(db: Session, user_id: int, plan_id: int) -> m.Plan:
     return plan
 
 
-@api.get("/users/{user_id}/plans/{plan_id}")
+@private.get("/users/{user_id}/plans/{plan_id}")
 def read_plan(user_id: int, plan_id: int, db: Session = Depends(get_db)):
     return out.plan_out(_get_plan(db, user_id, plan_id))
 
 
-@api.patch("/users/{user_id}/tasks/{task_id}")
+@private.patch("/users/{user_id}/tasks/{task_id}")
 def update_task(user_id: int, task_id: int, body: s.TaskUpdateIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     task = db.get(m.PlanTask, task_id)
@@ -290,7 +304,7 @@ def update_task(user_id: int, task_id: int, body: s.TaskUpdateIn, db: Session = 
 # ----------------------------------------------------------------- measure & adapt
 
 
-@api.post("/users/{user_id}/plans/{plan_id}/reality-check", status_code=201)
+@private.post("/users/{user_id}/plans/{plan_id}/reality-check", status_code=201)
 def reality_check(user_id: int, plan_id: int, body: s.RealityCheckIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     rc, proposals = reality.run_reality_check(
@@ -300,7 +314,7 @@ def reality_check(user_id: int, plan_id: int, body: s.RealityCheckIn, db: Sessio
     return out.reality_out(rc, proposals)
 
 
-@api.get("/users/{user_id}/reality-checks")
+@private.get("/users/{user_id}/reality-checks")
 def list_reality_checks(user_id: int, db: Session = Depends(get_db)):
     get_user(user_id, db)
     rows = db.scalars(select(m.RealityCheck).where(m.RealityCheck.user_id == user_id).order_by(m.RealityCheck.id)).all()
@@ -311,7 +325,7 @@ def list_reality_checks(user_id: int, db: Session = Depends(get_db)):
     return result
 
 
-@api.get("/users/{user_id}/proposals")
+@private.get("/users/{user_id}/proposals")
 def list_proposals(user_id: int, status: str | None = None, db: Session = Depends(get_db)):
     get_user(user_id, db)
     q = select(m.AdaptationProposal).where(m.AdaptationProposal.user_id == user_id)
@@ -330,19 +344,19 @@ def _resolve(user_id: int, proposal_id: int, accept: bool, body: s.ProposalResol
     return result
 
 
-@api.post("/users/{user_id}/proposals/{proposal_id}/accept")
+@private.post("/users/{user_id}/proposals/{proposal_id}/accept")
 def accept_proposal(user_id: int, proposal_id: int, body: s.ProposalResolveIn | None = None,
                     db: Session = Depends(get_db)):
     return _resolve(user_id, proposal_id, True, body, db)
 
 
-@api.post("/users/{user_id}/proposals/{proposal_id}/reject")
+@private.post("/users/{user_id}/proposals/{proposal_id}/reject")
 def reject_proposal(user_id: int, proposal_id: int, body: s.ProposalResolveIn | None = None,
                     db: Session = Depends(get_db)):
     return _resolve(user_id, proposal_id, False, body, db)
 
 
-@api.post("/users/{user_id}/feedback", status_code=201)
+@private.post("/users/{user_id}/feedback", status_code=201)
 def post_feedback(user_id: int, body: s.FeedbackIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     ev = memory.record(db, user, memory.FEEDBACK, {"text": body.text})
@@ -350,7 +364,7 @@ def post_feedback(user_id: int, body: s.FeedbackIn, db: Session = Depends(get_db
     return out.memory_event_out(ev)
 
 
-@api.get("/users/{user_id}/memory")
+@private.get("/users/{user_id}/memory")
 def read_memory(user_id: int, limit: int = 200, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     events = db.scalars(
@@ -359,7 +373,7 @@ def read_memory(user_id: int, limit: int = 200, db: Session = Depends(get_db)):
     return {"context": memory.build_context(db, user), "events": [out.memory_event_out(e) for e in events]}
 
 
-@api.get("/users/{user_id}/loop")
+@private.get("/users/{user_id}/loop")
 def read_loop(user_id: int, db: Session = Depends(get_db)):
     return loop.loop_status(db, get_user(user_id, db))
 
@@ -367,7 +381,7 @@ def read_loop(user_id: int, db: Session = Depends(get_db)):
 # ----------------------------------------------------------------- demo
 
 
-@api.post("/demo/seed", status_code=201)
+@api.post("/demo/seed", status_code=201, dependencies=[Depends(require_demo_enabled)])
 def demo_seed(db: Session = Depends(get_db)):
     user = demo.seed_demo_user(db, today())
     a, b = demo.demo_scenarios(db, user)
@@ -375,7 +389,7 @@ def demo_seed(db: Session = Depends(get_db)):
     return {"user_id": user.id, "scenario_ids": [a.id, b.id], "label": demo.DEMO_LABEL}
 
 
-@api.post("/demo/users/{user_id}/plans/{plan_id}/simulate-week")
+@private.post("/demo/users/{user_id}/plans/{plan_id}/simulate-week", dependencies=[Depends(require_demo_enabled)])
 def demo_simulate(user_id: int, plan_id: int, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     result = demo.simulate_week(db, user, _get_plan(db, user_id, plan_id))
@@ -383,7 +397,7 @@ def demo_simulate(user_id: int, plan_id: int, db: Session = Depends(get_db)):
     return result
 
 
-@api.post("/demo/run-all", status_code=201)
+@api.post("/demo/run-all", status_code=201, dependencies=[Depends(require_demo_enabled)])
 def demo_run_all(db: Session = Depends(get_db)):
     result = demo.run_full_demo(db, today())
     db.commit()
@@ -391,6 +405,8 @@ def demo_run_all(db: Session = Depends(get_db)):
 
 
 app.include_router(api)
+app.include_router(private)
+app.include_router(auth_api.router)
 
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
