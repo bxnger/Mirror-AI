@@ -1,6 +1,8 @@
 # Persistent Recovery & Today — contract (P1)
 
-Status: **design for implementation** on `feat/recovery-p1` (stacked on `feat/accounts-auth`).
+Status: **implemented and tested** on `feat/recovery-p1` (stacked on `feat/accounts-auth`):
+`backend/app/services/plan_recovery.py`, `backend/app/services/today.py`,
+`backend/tests/test_plan_recovery.py`, `backend/tests/test_today.py`.
 All routes below are private: ownership rules from `docs/auth-contract.md` §3 apply.
 The public stateless `POST /api/recovery/preview` (P0) is unchanged; this API reuses its algorithm
 (`app/services/recovery.py`, version `recovery-p0.1`) and never duplicates it. No LLM is involved.
@@ -118,6 +120,9 @@ gains `deferred_minutes`.
 | 409 | `stale_preview` | state changed since the preview |
 | 409 | `already_applied` | this fingerprint was already applied |
 | 409 | `stale_revision` | rollback with an outdated `expected_revision` |
+| 409 | `already_current` | rollback to the revision that is already current |
+| 422 | `unknown_task_priority` | `priorities` names a task that is not open work of this plan |
+| 422 | `too_many_tasks` | more than 50 open tasks (P0 limit) |
 | 409 | `task_deferred` | ticking a fully deferred task |
 | 422 | — | invalid body (FastAPI list) |
 
@@ -127,7 +132,7 @@ Error body: `{"detail": "…", "code": "…"}`.
 
 ## Part B — Today Dashboard
 
-`GET /api/users/{uid}/today` — private. Optional `?date=YYYY-MM-DD` (for testing and "view another day");
+`GET /api/users/{uid}/today` — private. `GET /api/me/today` — the same for the logged-in account (Bearer, no id). Optional `?date=YYYY-MM-DD` (for testing and "view another day");
 default = today **in the account's timezone** (`timezone` from `/api/auth/me`, `UTC` for legacy users).
 
 ```json
@@ -153,12 +158,14 @@ default = today **in the account's timezone** (`timezone` from `/api/auth/me`, `
 - `continue_task` → `partial_task_today` · `start_task` → `pending_task_today`
 - `start_task` → `earlier_task_open` (nothing left today, an earlier day still open)
 - `rest` → `today_done` (next task is on a later day; `task_id` of that task, `minutes` = its remaining)
+- `rest` → `week_not_started` (`task_id` / `minutes` of the first task of the week)
 - `reality_check` → `week_over` or `all_tasks_closed`
 - `generate_plan` → `plan_reviewed` · `choose_scenario` → `no_decision` · `generate_plan` → `no_plan`
 - `resume` → `paused`
 
 `warnings[].code`: `earlier_tasks_open` (`tasks`, `minutes`) · `deferred_backlog` (`minutes`) ·
-`today_over_session_limit` (`minutes`, `limit`) · `week_over_reality_check_due` · `legacy_timezone_utc`.
+`today_over_session_limit` (`minutes`, `limit` = 240) · `week_over_reality_check_due` · `legacy_timezone_utc`.
 
-Minutes are integers. Completed minutes come only from saved `actual_minutes`; nothing is estimated and no
+`next_action` has `task_id` and `minutes` only for task-related kinds. Skipped tasks are closed (the user's
+decision) and never reported as open. Minutes are integers. Completed minutes come only from saved `actual_minutes`; nothing is estimated and no
 academic performance is shown.

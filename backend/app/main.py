@@ -18,7 +18,8 @@ from . import schemas as s
 from . import serializers as out
 from .config import get_settings
 from .db import get_db, init_db
-from .services import loop, memory, planner, reality, recovery, twin
+from .services import loop, memory, plan_recovery, planner, reality, recovery, twin
+from .services import today as today_service
 from .services.errors import LoopError
 
 FRONTEND_DIR = Path(__file__).resolve().parents[1] / "web"
@@ -281,13 +282,44 @@ def list_plans(user_id: int, db: Session = Depends(get_db)):
 def _get_plan(db: Session, user_id: int, plan_id: int) -> m.Plan:
     plan = db.get(m.Plan, plan_id)
     if plan is None or plan.user_id != user_id:
-        raise LoopError("План не найден.", status_code=404)
+        raise LoopError("План не найден.", status_code=404, code="not_found")
     return plan
 
 
 @private.get("/users/{user_id}/plans/{plan_id}")
 def read_plan(user_id: int, plan_id: int, db: Session = Depends(get_db)):
     return out.plan_out(_get_plan(db, user_id, plan_id))
+
+
+# ----------------------------------------------------------------- persistent recovery (preview -> confirm -> apply)
+
+
+@private.post("/users/{user_id}/plans/{plan_id}/recovery/preview", tags=["recovery"])
+def plan_recovery_preview(user_id: int, plan_id: int, body: rs.PlanRecoveryIn, db: Session = Depends(get_db)):
+    """Recalculates the remaining work of the saved plan. Nothing is written."""
+    return plan_recovery.preview(_get_plan(db, user_id, plan_id), body)
+
+
+@private.post("/users/{user_id}/plans/{plan_id}/recovery/apply", tags=["recovery"])
+def plan_recovery_apply(user_id: int, plan_id: int, body: rs.PlanRecoveryApplyIn, db: Session = Depends(get_db)):
+    user = get_user(user_id, db)
+    rev = plan_recovery.apply(db, user, _get_plan(db, user_id, plan_id), body.request, body.fingerprint)
+    db.commit()
+    return {"plan": out.plan_out(_get_plan(db, user_id, plan_id)), "revision": plan_recovery.revision_out(rev)}
+
+
+@private.get("/users/{user_id}/plans/{plan_id}/revisions", tags=["recovery"])
+def plan_revisions(user_id: int, plan_id: int, db: Session = Depends(get_db)):
+    plan = _get_plan(db, user_id, plan_id)
+    return [plan_recovery.revision_out(r) for r in plan_recovery.revisions(db, plan)]
+
+
+@private.post("/users/{user_id}/plans/{plan_id}/revisions/{number}/rollback", tags=["recovery"])
+def plan_rollback(user_id: int, plan_id: int, number: int, body: rs.RollbackIn, db: Session = Depends(get_db)):
+    user = get_user(user_id, db)
+    rev = plan_recovery.rollback(db, user, _get_plan(db, user_id, plan_id), number, body.expected_revision)
+    db.commit()
+    return {"plan": out.plan_out(_get_plan(db, user_id, plan_id)), "revision": plan_recovery.revision_out(rev)}
 
 
 @private.patch("/users/{user_id}/tasks/{task_id}")
@@ -376,6 +408,18 @@ def read_memory(user_id: int, limit: int = 200, db: Session = Depends(get_db)):
 @private.get("/users/{user_id}/loop")
 def read_loop(user_id: int, db: Session = Depends(get_db)):
     return loop.loop_status(db, get_user(user_id, db))
+
+
+@private.get("/users/{user_id}/today", tags=["today"])
+def read_today(user_id: int, date: date | None = None, db: Session = Depends(get_db)):
+    """Today Dashboard. `date` (YYYY-MM-DD) defaults to today in the account's timezone."""
+    return today_service.today_view(db, get_user(user_id, db), date)
+
+
+@api.get("/me/today", tags=["today"])
+def read_my_today(principal: auth_api.Principal, date: date | None = None, db: Session = Depends(get_db)):
+    """Same as /users/{id}/today for the logged-in account (no user id needed)."""
+    return today_service.today_view(db, get_user(principal.user_id, db), date)
 
 
 # ----------------------------------------------------------------- demo

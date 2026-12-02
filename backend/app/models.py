@@ -294,7 +294,12 @@ class Plan(Base):
     status: Mapped[str] = mapped_column(String(20), default="active")  # active|reviewed
     planned_minutes_total: Mapped[int] = mapped_column(Integer, default=0)
     adaptation_notes: Mapped[list] = mapped_column(JSONType, default=list)
+    revision: Mapped[int | None] = mapped_column(Integer)  # current revision; NULL = 1 (never revised)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    @property
+    def current_revision(self) -> int:
+        return self.revision or 1
 
     tasks: Mapped[list[PlanTask]] = relationship(
         back_populates="plan", cascade="all, delete-orphan", order_by=lambda: [PlanTask.day_of_week, PlanTask.id]
@@ -317,9 +322,38 @@ class PlanTask(Base):
     actual_minutes: Mapped[int] = mapped_column(Integer, default=0)
     is_carry_over: Mapped[bool] = mapped_column(Boolean, default=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # minutes moved out of this week by an applied Recovery revision (kept visible, never deleted); NULL = 0
+    deferred_minutes: Mapped[int | None] = mapped_column(Integer)
 
     plan: Mapped[Plan] = relationship(back_populates="tasks")
     goal: Mapped[Goal] = relationship()
+
+    @property
+    def deferred(self) -> int:
+        return self.deferred_minutes or 0
+
+    @property
+    def fully_deferred(self) -> bool:
+        """Pending task whose whole workload was deferred: hidden from the week, listed as deferred."""
+        return self.status == "pending" and self.planned_minutes == 0 and self.deferred > 0
+
+
+class PlanRevision(Base):
+    """Planning state of a plan after each change. Revision 1 is the original plan."""
+
+    __tablename__ = "plan_revisions"
+    __table_args__ = (UniqueConstraint("plan_id", "number"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("plans.id", ondelete="CASCADE"), index=True)
+    number: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str] = mapped_column(String(20))  # initial|recovery|rollback
+    from_revision: Mapped[int | None] = mapped_column(Integer)
+    fingerprint: Mapped[str | None] = mapped_column(String(64), index=True)
+    request: Mapped[dict | None] = mapped_column(JSONType)
+    summary: Mapped[dict] = mapped_column(JSONType, default=dict)
+    snapshot: Mapped[list] = mapped_column(JSONType, default=list)  # [{task_id, planned_minutes, deferred_minutes}]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class RealityCheck(Base):

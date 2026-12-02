@@ -225,6 +225,9 @@ def generate_plan(db: Session, user: m.User, week_start: date | None = None) -> 
 
 
 def update_task(db: Session, user: m.User, task: m.PlanTask, status: str, actual_minutes: int | None) -> m.PlanTask:
+    if task.fully_deferred:
+        raise LoopError("Задача отложена ревизией Recovery — сначала откатите ревизию.", stage="recovery",
+                        code="task_deferred")
     if task.plan.status == "reviewed":
         raise LoopError("План уже прошёл Reality Check — изменения задач закрыты.", stage="measure")
     if status not in {"pending", "done", "partial", "skipped"}:

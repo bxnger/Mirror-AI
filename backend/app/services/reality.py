@@ -23,6 +23,8 @@ def round_half(x: float) -> float:
 def _per_goal(plan: m.Plan) -> list[dict]:
     rows: dict[int, dict] = {}
     for t in plan.tasks:
+        if t.fully_deferred:
+            continue
         r = rows.setdefault(t.goal_id, {
             "goal_id": t.goal_id, "title": t.goal.title, "planned_minutes": 0, "actual_minutes": 0,
             "tasks_total": 0, "tasks_done": 0, "tasks_partial": 0, "tasks_skipped": 0,
@@ -43,6 +45,8 @@ def _per_goal(plan: m.Plan) -> list[dict]:
 def _weekday_insight(plan: m.Plan) -> str | None:
     by_day: dict[int, list[int]] = {}
     for t in plan.tasks:
+        if t.fully_deferred:
+            continue
         d = by_day.setdefault(t.day_of_week, [0, 0])
         d[0] += t.planned_minutes
         d[1] += t.actual_minutes

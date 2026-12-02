@@ -96,8 +96,11 @@ def simulate_week(db: Session, user: m.User, plan: m.Plan) -> dict:
     """
     if not user.is_demo:
         raise loop.LoopError("Симуляция доступна только для DEMO-пользователя.", status_code=403)
-    python_tasks = sorted((t for t in plan.tasks if t.goal.title == "Python"), key=lambda t: (t.day_of_week, t.id))
+    python_tasks = sorted((t for t in plan.tasks if t.goal.title == "Python" and not t.fully_deferred),
+                          key=lambda t: (t.day_of_week, t.id))
     for t in plan.tasks:
+        if t.fully_deferred:
+            continue
         if t.status != "pending":
             continue
         if t.goal.title != "Python":

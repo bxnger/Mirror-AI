@@ -64,12 +64,15 @@ def task_out(t: m.PlanTask) -> dict:
         "status": t.status,
         "is_carry_over": t.is_carry_over,
         "completed_at": _iso(t.completed_at),
+        "deferred_minutes": t.deferred,
     }
 
 
 def plan_out(p: m.Plan) -> dict:
     by_goal: dict[int, dict] = {}
     for t in p.tasks:
+        if t.fully_deferred:
+            continue
         g = by_goal.setdefault(t.goal_id, {"goal_id": t.goal_id, "title": t.goal.title,
                                            "planned_minutes": 0, "actual_minutes": 0, "tasks": 0})
         g["planned_minutes"] += t.planned_minutes
@@ -89,7 +92,10 @@ def plan_out(p: m.Plan) -> dict:
         "actual_minutes_total": sum(t.actual_minutes for t in p.tasks),
         "by_goal": list(by_goal.values()),
         "adaptation_notes": p.adaptation_notes,
-        "tasks": [task_out(t) for t in sorted(p.tasks, key=lambda t: (t.day_of_week, t.id or 0))],
+        "tasks": [task_out(t) for t in sorted(p.tasks, key=lambda t: (t.day_of_week, t.id or 0)) if not t.fully_deferred],
+        "deferred_tasks": [task_out(t) for t in sorted(p.tasks, key=lambda t: (t.day_of_week, t.id or 0)) if t.deferred],
+        "deferred_minutes_total": sum(t.deferred for t in p.tasks),
+        "revision": p.current_revision,
     }
 
 

@@ -122,3 +122,25 @@ class RecoveryPreviewOut(_Strict):
     warnings: list[WarningOut]
     assumptions: list[str]
     next_action: NextActionOut
+
+
+# --------------------------------------------------------------------------- persistent recovery (P1)
+
+TaskIdKey = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,12}$")]
+
+
+class PlanRecoveryIn(_Strict):
+    available_minutes_rest_of_week: WeekMinutes
+    available_today_minutes: DayMinutes = 0
+    pause: bool = False
+    priorities: dict[TaskIdKey, Annotated[int, Field(strict=True, ge=1, le=5)]] = Field(
+        default_factory=dict, max_length=MAX_TASKS)
+
+
+class PlanRecoveryApplyIn(_Strict):
+    fingerprint: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    request: PlanRecoveryIn
+
+
+class RollbackIn(_Strict):
+    expected_revision: Annotated[int, Field(strict=True, ge=1)]
