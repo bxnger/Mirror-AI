@@ -17,7 +17,7 @@ export function useStartDemo() {
     const current = mirrorStore.getSnapshot();
     const hasRealData = Boolean(current.profile) && !current.isDemo;
     if (hasRealData && !window.confirm(t.demo.enterConfirm)) return;
-    if (actions.enterDemo(demoState(locale))) router.push("/twin");
+    if (actions.enterDemo(demoState(locale))) router.push("/today");
   };
 }
 

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Logo } from "@/components/brand/logo";
 import { ButtonLink } from "@/components/ui/button";
 import { ArrowRight } from "@/components/ui/icons";
@@ -41,6 +42,9 @@ export default function WelcomePage() {
               </ButtonLink>
             </div>
             <p className="mt-3 text-[13px] text-ink-3">{rec.note}</p>
+            <Link href="/start" className="mt-2 inline-block text-[13.5px] text-ink underline decoration-line-strong underline-offset-4 hover:decoration-ink">
+              {rec.quickStart}
+            </Link>
           </div>
         </section>
 
