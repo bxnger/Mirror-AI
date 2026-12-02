@@ -1,6 +1,8 @@
 # What-If `alternatives` mode, goal archiving, structured risks — contract (P1)
 
-Status: **design for implementation** on `feat/alternatives-mode` (separate from auth and Recovery).
+Status: **implemented and tested** on `feat/alternatives-mode` (`backend/app/services/whatif.py`,
+`backend/tests/test_alternatives.py`). Branched from `feat/accounts-auth` so that the new goal route is
+protected by the ownership check; independent of the Recovery branch.
 Fixes the issues in `docs/architecture-review-paths.md`. Fully backward compatible: without the new fields the
 API behaves exactly as today.
 

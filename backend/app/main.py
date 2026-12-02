@@ -187,6 +187,15 @@ def put_current_state(user_id: int, goal_id: int, body: s.StateIn, db: Session =
     return twin.goal_snapshot(loop.get_goal(db, user, goal_id))
 
 
+@private.patch("/users/{user_id}/goals/{goal_id}")
+def patch_goal_status(user_id: int, goal_id: int, body: s.GoalStatusIn, db: Session = Depends(get_db)):
+    """Archive or restore a goal. Archived goals leave the twin, gap, What-If and new plans; history stays."""
+    user = get_user(user_id, db)
+    goal = loop.set_goal_status(db, user, loop.get_goal(db, user, goal_id), body.status)
+    db.commit()
+    return twin.goal_snapshot(goal)
+
+
 @private.put("/users/{user_id}/goals/{goal_id}/target")
 def put_target(user_id: int, goal_id: int, body: s.TargetUpdateIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
@@ -229,7 +238,7 @@ def list_scenarios(user_id: int, db: Session = Depends(get_db)):
 @private.post("/users/{user_id}/whatif/compare", status_code=201)
 def compare(user_id: int, body: s.CompareIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
-    comp = loop.compare_scenarios(db, user, body.scenario_ids, today())
+    comp = loop.compare_scenarios(db, user, body.scenario_ids, today(), mode=body.mode)
     db.commit()
     return out.comparison_out(comp)
 

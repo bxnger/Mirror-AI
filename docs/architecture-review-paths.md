@@ -3,6 +3,10 @@
 Context: `src/lib/remote/mapping.ts` and `docs/backend-contract.md` (mismatches 4, 5, 10).
 Not changed in Recovery P0; no independently critical bug was found that would require it.
 
+**Update (P1):** the minimal fix from §3 is implemented on `feat/alternatives-mode`
+(`mode: "alternatives"`, `PATCH …/goals/{gid}` archiving, risk `params`) — see `docs/alternatives-mode.md`.
+The frontend still needs steps 1–4 of that document; until then nothing changes for it.
+
 ## 1. Is "one Lab path = one backend Goal" semantically correct?
 
 **No, it is a workaround that works only because of how the UI uses it.**

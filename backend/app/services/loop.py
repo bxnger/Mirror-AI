@@ -157,6 +157,19 @@ def update_current_state(db: Session, user: m.User, goal: m.Goal, data: dict) ->
     return cs
 
 
+def set_goal_status(db: Session, user: m.User, goal: m.Goal, status: str) -> m.Goal:
+    """archived goals are excluded wherever active goals are read; nothing is deleted."""
+    if status not in {"active", "archived"}:
+        raise LoopError("status: active | archived", status_code=422)
+    if goal.status != status:
+        goal.status = status
+        db.flush()
+        memory.record(db, user, memory.GOAL_CHANGED, {
+            "action": "archived" if status == "archived" else "restored", "title": goal.title,
+        }, goal_id=goal.id, ref=goal)
+    return goal
+
+
 def update_target(db: Session, user: m.User, goal: m.Goal, data: dict) -> m.FutureTarget:
     """FUTURE SELF changes only on explicit user request (never automatically)."""
     ft = goal.future_target or m.FutureTarget(goal_id=goal.id)
@@ -227,7 +240,8 @@ def get_scenario(db: Session, user: m.User, scenario_id: int) -> m.Scenario:
     return sc
 
 
-def build_whatif_payload(db: Session, user: m.User, scenarios: list[m.Scenario], today: date) -> dict:
+def build_whatif_payload(db: Session, user: m.User, scenarios: list[m.Scenario], today: date,
+                         mode: str = "allocation") -> dict:
     """Simulate uses the real profile: declared hours, gap, priorities, dates and observed results."""
     if user.current_profile is None:
         raise LoopError("Сначала заполните Current Self (свободное время).", stage="understand")
@@ -247,7 +261,7 @@ def build_whatif_payload(db: Session, user: m.User, scenarios: list[m.Scenario],
     metrics = [
         whatif.scenario_metrics(
             {"id": s.id, "name": s.name, "allocations": {a.goal_id: a.hours_per_week for a in s.allocations}},
-            goals_info, available, context["observed"],
+            goals_info, available, context["observed"], mode,
         )
         for s in scenarios
     ]
@@ -262,6 +276,7 @@ def build_whatif_payload(db: Session, user: m.User, scenarios: list[m.Scenario],
         ]
     }
     return {
+        "mode": mode,
         "profile": {
             "weekly_hours_available": available,
             "constraints": list(user.current_profile.constraints),
@@ -274,22 +289,22 @@ def build_whatif_payload(db: Session, user: m.User, scenarios: list[m.Scenario],
 
 
 def compare_scenarios(db: Session, user: m.User, scenario_ids: list[int], today: date | None = None,
-                      llm=None) -> m.ScenarioComparison:
+                      llm=None, mode: str = "allocation") -> m.ScenarioComparison:
     if len(scenario_ids) < 2:
         raise LoopError("Для сравнения нужно минимум два сценария.", status_code=422)
     today = today or datetime.now(timezone.utc).date()
     scenarios = [get_scenario(db, user, sid) for sid in scenario_ids]
-    payload = build_whatif_payload(db, user, scenarios, today)
+    payload = build_whatif_payload(db, user, scenarios, today, mode)
     explanation, source = explain.explain_comparison(payload, llm=llm)
     comp = m.ScenarioComparison(
         user_id=user.id, scenario_ids=list(scenario_ids),
-        metrics={k: payload[k] for k in ("profile", "gap", "scenarios", "comparison", "context")},
+        metrics={k: payload[k] for k in ("mode", "profile", "gap", "scenarios", "comparison", "context")},
         explanation=explanation, explanation_source=source,
     )
     db.add(comp)
     db.flush()
     memory.record(db, user, memory.COMPARISON_RUN, {
-        "comparison_id": comp.id, "scenario_ids": list(scenario_ids), "explanation_source": source,
+        "comparison_id": comp.id, "scenario_ids": list(scenario_ids), "explanation_source": source, "mode": mode,
     }, ref=comp)
     return comp
 

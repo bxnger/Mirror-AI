@@ -84,6 +84,13 @@ class ScenarioIn(BaseModel):
 
 class CompareIn(BaseModel):
     scenario_ids: list[int] = Field(min_length=2, max_length=4)
+    # allocation: scenarios share one budget across concurrent goals (default)
+    # alternatives: scenarios are mutually exclusive options (Lab paths A/B)
+    mode: Literal["allocation", "alternatives"] = "allocation"
+
+
+class GoalStatusIn(BaseModel):
+    status: Literal["active", "archived"]
 
 
 class DecisionIn(BaseModel):
