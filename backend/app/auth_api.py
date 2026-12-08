@@ -106,6 +106,21 @@ def enforce_user_access(user_id: int, db: Session = Depends(get_db),
 Principal = Annotated[m.AuthSession, Depends(require_principal)]
 
 
+def limit_by_ip(kind: str):
+    """Route dependency: rate limit `kind` (services.auth.LIMITS) per client IP."""
+    def dependency(request: Request) -> None:
+        auth.check_rate(kind, client_ip(request))
+    return Depends(dependency)
+
+
+def limit_by_user(kind: str):
+    """Route dependency for {user_id} routes. Runs after the router's ownership check, so a stranger's
+    requests are refused (401/404) before they can use up the owner's quota."""
+    def dependency(user_id: int) -> None:
+        auth.check_rate(kind, str(user_id))
+    return Depends(dependency)
+
+
 def account_out(user: m.User) -> dict:
     return {
         "user_id": user.id,

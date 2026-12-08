@@ -4,8 +4,10 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import Literal
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
@@ -18,6 +20,7 @@ from . import schemas as s
 from . import serializers as out
 from .config import get_settings
 from .db import get_db, init_db
+from .security import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from .services import loop, memory, planner, reality, recovery, twin
 from .services.errors import LoopError
 
@@ -48,25 +51,23 @@ async def revalidate_static(request: Request, call_next):
     return response
 
 
-RECOVERY_MAX_BODY_BYTES = 32 * 1024
-
-
-@app.middleware("http")
-async def limit_recovery_body(request: Request, call_next):
-    """Recovery preview is public and user-less: refuse oversized bodies before parsing them."""
-    if request.url.path.startswith("/api/recovery/"):
-        length = request.headers.get("content-length")
-        if length is not None and (not length.isdigit() or int(length) > RECOVERY_MAX_BODY_BYTES):
-            return JSONResponse(status_code=413, content={
-                "detail": f"Request body too large (max {RECOVERY_MAX_BODY_BYTES} bytes).", "stage": None,
-            })
-    return await call_next(request)
+# Body limit first, headers outermost, so even a 413 carries the security headers.
+app.add_middleware(BodySizeLimitMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 
 
 @app.exception_handler(LoopError)
 async def loop_error_handler(_: Request, exc: LoopError):
     return JSONResponse(status_code=exc.status_code, headers=exc.headers,
                         content={"detail": exc.message, "stage": exc.stage, "code": exc.code})
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(_: Request, exc: RequestValidationError):
+    """422 with where and why, but without echoing the submitted value: the default handler returns it
+    verbatim (a password on a failed registration) and crashes with 500 on NaN/Infinity."""
+    errors = [{"type": e.get("type"), "loc": list(e.get("loc", ())), "msg": e.get("msg")} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
 
 
 api = APIRouter(prefix="/api")
@@ -82,7 +83,8 @@ def require_demo_enabled() -> None:
 # ----------------------------------------------------------------- recovery preview (stateless, no user, no DB)
 
 
-@api.post("/recovery/preview", response_model=rs.RecoveryPreviewOut, tags=["recovery"])
+@api.post("/recovery/preview", response_model=rs.RecoveryPreviewOut, tags=["recovery"],
+          dependencies=[auth_api.limit_by_ip("preview_ip")])
 def recovery_preview(body: rs.RecoveryPreviewIn) -> rs.RecoveryPreviewOut:
     """Deterministic preview of a realistic plan under a new time budget. Nothing is stored."""
     return recovery.build_preview(body)
@@ -125,7 +127,7 @@ def health(db: Session = Depends(get_db)):
 # ----------------------------------------------------------------- understand: users, current & future self
 
 
-@api.post("/users", status_code=201)
+@api.post("/users", status_code=201, dependencies=[auth_api.limit_by_ip("anon_user_ip")])
 def create_user(body: s.UserIn, db: Session = Depends(get_db)):
     """Legacy anonymous user (development only). Real users register via POST /api/auth/register."""
     if get_settings().auth_required:
@@ -226,7 +228,8 @@ def list_scenarios(user_id: int, db: Session = Depends(get_db)):
     return [out.scenario_out(sc) for sc in rows]
 
 
-@private.post("/users/{user_id}/whatif/compare", status_code=201)
+@private.post("/users/{user_id}/whatif/compare", status_code=201,
+              dependencies=[auth_api.limit_by_user("explain_user")])
 def compare(user_id: int, body: s.CompareIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     comp = loop.compare_scenarios(db, user, body.scenario_ids, today())
@@ -304,7 +307,8 @@ def update_task(user_id: int, task_id: int, body: s.TaskUpdateIn, db: Session = 
 # ----------------------------------------------------------------- measure & adapt
 
 
-@private.post("/users/{user_id}/plans/{plan_id}/reality-check", status_code=201)
+@private.post("/users/{user_id}/plans/{plan_id}/reality-check", status_code=201,
+              dependencies=[auth_api.limit_by_user("explain_user")])
 def reality_check(user_id: int, plan_id: int, body: s.RealityCheckIn, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     rc, proposals = reality.run_reality_check(
@@ -326,7 +330,8 @@ def list_reality_checks(user_id: int, db: Session = Depends(get_db)):
 
 
 @private.get("/users/{user_id}/proposals")
-def list_proposals(user_id: int, status: str | None = None, db: Session = Depends(get_db)):
+def list_proposals(user_id: int, status: Literal["pending", "accepted", "rejected", "superseded"] | None = None,
+                   db: Session = Depends(get_db)):
     get_user(user_id, db)
     q = select(m.AdaptationProposal).where(m.AdaptationProposal.user_id == user_id)
     if status:
@@ -365,7 +370,7 @@ def post_feedback(user_id: int, body: s.FeedbackIn, db: Session = Depends(get_db
 
 
 @private.get("/users/{user_id}/memory")
-def read_memory(user_id: int, limit: int = 200, db: Session = Depends(get_db)):
+def read_memory(user_id: int, limit: int = Query(200, ge=1, le=500), db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     events = db.scalars(
         select(m.MemoryEvent).where(m.MemoryEvent.user_id == user_id).order_by(m.MemoryEvent.id.desc()).limit(limit)
@@ -381,7 +386,8 @@ def read_loop(user_id: int, db: Session = Depends(get_db)):
 # ----------------------------------------------------------------- demo
 
 
-@api.post("/demo/seed", status_code=201, dependencies=[Depends(require_demo_enabled)])
+@api.post("/demo/seed", status_code=201,
+          dependencies=[Depends(require_demo_enabled), auth_api.limit_by_ip("demo_ip")])
 def demo_seed(db: Session = Depends(get_db)):
     user = demo.seed_demo_user(db, today())
     a, b = demo.demo_scenarios(db, user)
@@ -389,7 +395,8 @@ def demo_seed(db: Session = Depends(get_db)):
     return {"user_id": user.id, "scenario_ids": [a.id, b.id], "label": demo.DEMO_LABEL}
 
 
-@private.post("/demo/users/{user_id}/plans/{plan_id}/simulate-week", dependencies=[Depends(require_demo_enabled)])
+@private.post("/demo/users/{user_id}/plans/{plan_id}/simulate-week",
+              dependencies=[Depends(require_demo_enabled), auth_api.limit_by_ip("demo_ip")])
 def demo_simulate(user_id: int, plan_id: int, db: Session = Depends(get_db)):
     user = get_user(user_id, db)
     result = demo.simulate_week(db, user, _get_plan(db, user_id, plan_id))
@@ -397,7 +404,8 @@ def demo_simulate(user_id: int, plan_id: int, db: Session = Depends(get_db)):
     return result
 
 
-@api.post("/demo/run-all", status_code=201, dependencies=[Depends(require_demo_enabled)])
+@api.post("/demo/run-all", status_code=201,
+          dependencies=[Depends(require_demo_enabled), auth_api.limit_by_ip("demo_ip")])
 def demo_run_all(db: Session = Depends(get_db)):
     result = demo.run_full_demo(db, today())
     db.commit()

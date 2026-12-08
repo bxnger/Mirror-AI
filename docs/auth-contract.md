@@ -77,16 +77,25 @@ All auth errors: `{"detail": "<human-readable>", "code": "<machine code>"}`.
 | 403 | `legacy_users_disabled` | `POST /api/users` (anonymous users) in production |
 | 404 | `not_found` | resource does not exist or belongs to someone else |
 | 409 | `email_taken` | registration with an existing email |
-| 422 | (FastAPI list) | invalid body (weak password, bad email, unknown timezone, unknown field) |
-| 429 | `rate_limited` | too many auth attempts; `Retry-After` header in seconds |
+| 413 | `body_too_large` | any request body over the limit (64 KiB; 32 KiB for `/api/recovery/*`) |
+| 422 | (list) | invalid body or query: `{"detail": [{"type", "loc", "msg"}]}`. The submitted value is never echoed back |
+| 429 | `rate_limited` | too many requests; `Retry-After` header in seconds. `stage` is `"auth"` for auth endpoints, `null` elsewhere |
 
-## 5. Rate limits (per client IP, sliding window, in process memory)
+## 5. Rate limits (sliding window, in process memory)
 
 | Endpoint | Limit |
 |---|---|
 | `register` | 5 / hour per IP |
 | `login` | 10 / 5 min per IP + email, 30 / 5 min per IP |
 | `refresh` | 60 / 5 min per IP |
+| `POST /api/users` (legacy, development only) | 20 / hour per IP |
+| `POST /api/recovery/preview` | 60 / min per IP |
+| `POST /api/demo/seed`, `/api/demo/run-all`, `…/simulate-week` | 20 / hour per IP, shared |
+| `POST …/whatif/compare`, `POST …/reality-check` (may call the LLM) | 60 / hour per user, shared; counted only after the ownership check passes |
+
+Input bounds: every string and list in a request body has a maximum (short fields match their database
+column, free text ≤ 2000 characters, lists ≤ 20 items, milestones ≤ 50); `NaN` and `Infinity` are refused;
+`GET …/memory?limit=` is 1–500.
 
 In-memory limits are per process: behind several workers or instances use a shared store (Redis) — documented
 limitation, not needed for the pilot (single instance).
@@ -97,8 +106,14 @@ limitation, not needed for the pilot (single instance).
 |---|---|---|
 | Registered accounts | token required | token required |
 | Legacy anonymous users (`POST /api/users`, current frontend flow) | allowed | **disabled** (`403` / `401`) |
-| Demo endpoints | on | on unless `MIRROR_DEMO_ENABLED=0` (fictional data only) |
-| Startup | — | refuses to start with `MIRROR_AUTH_REQUIRED=0` |
+| Demo endpoints and demo users | on unless `MIRROR_DEMO_ENABLED=0` | **off** unless `MIRROR_DEMO_ENABLED=1` (fictional data only); when off, demo users answer `404` |
+| `/docs`, `/redoc`, `/openapi.json` | on unless `MIRROR_DOCS_ENABLED=0` | **off** (`404`) unless `MIRROR_DOCS_ENABLED=1` |
+| `Strict-Transport-Security` header | — | sent (serve behind HTTPS) |
+| Startup | — | refuses to start with `MIRROR_AUTH_REQUIRED=0` or a development database password (`mirror`, `postgres`, `password`) |
+
+Every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and
+`Referrer-Policy: no-referrer`; every `/api/*` response also carries `Cache-Control: no-store` and
+`Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`.
 
 `MIRROR_AUTH_REQUIRED=1` turns on production-strength auth in any environment.
 **Do not run a public pilot without `MIRROR_ENV=production`.**
@@ -120,4 +135,5 @@ limitation, not needed for the pilot (single instance).
 2. On `401 token_expired` call `/auth/refresh` once, then retry. On `refresh_reused` / `token_invalid` log out.
 3. After register: `GET /auth/me` → `user_id`, then the existing onboarding calls with that id.
 4. Remove the anonymous `POST /users` path before production; keep demo mode as is.
-5. Show `429` with the `Retry-After` value; never reveal whether an email is registered on login errors.
+5. Show `429` with the `Retry-After` value (any endpoint, not only auth); never reveal whether an email is
+   registered on login errors.

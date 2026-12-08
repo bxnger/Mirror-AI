@@ -1,14 +1,18 @@
 name: mirror-ai
 
+# Local development by default: both ports listen on 127.0.0.1 only, so nothing is reachable from the
+# network. Before exposing the API, read "Production checklist" in backend/README.md.
+
 services:
   db:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: mirror_ai
       POSTGRES_USER: mirror
-      POSTGRES_PASSWORD: mirror
+      # the default is for local development only; production refuses it (see config.validate)
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mirror}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${MIRROR_DB_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -23,12 +27,19 @@ services:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql+psycopg://mirror:mirror@db:5432/mirror_ai
+      DATABASE_URL: postgresql+psycopg://mirror:${POSTGRES_PASSWORD:-mirror}@db:5432/mirror_ai
+      MIRROR_ENV: ${MIRROR_ENV:-development}
+      MIRROR_AUTH_REQUIRED: ${MIRROR_AUTH_REQUIRED:-}
+      MIRROR_DEMO_ENABLED: ${MIRROR_DEMO_ENABLED:-}
+      MIRROR_DOCS_ENABLED: ${MIRROR_DOCS_ENABLED:-}
+      MIRROR_TRUST_PROXY: ${MIRROR_TRUST_PROXY:-0}
+      MIRROR_MAX_BODY_BYTES: ${MIRROR_MAX_BODY_BYTES:-65536}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       MIRROR_LLM: ${MIRROR_LLM:-auto}
       MIRROR_LLM_MODEL: ${MIRROR_LLM_MODEL:-claude-opus-5-5}
     ports:
-      - "${MIRROR_PORT:-8000}:8000"
+      # MIRROR_BIND=0.0.0.0 only behind a TLS reverse proxy, with MIRROR_ENV=production
+      - "${MIRROR_BIND:-127.0.0.1}:${MIRROR_PORT:-8000}:8000"
 
 volumes:
   pgdata:

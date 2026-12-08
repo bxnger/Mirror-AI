@@ -34,6 +34,18 @@ def _normalize_db_url(url: str) -> str:
     return url
 
 
+DEV_DB_PASSWORDS = frozenset({"mirror", "postgres", "password"})  # docker-compose / common defaults
+
+
+def _db_password(url: str) -> str | None:
+    from sqlalchemy.engine import make_url
+
+    try:
+        return make_url(url).password
+    except Exception:  # noqa: BLE001 - an unparsable URL fails later with a clear driver error
+        return None
+
+
 def _llm_mode() -> str:
     """'on' | 'off' | 'auto' (auto = enabled when an Anthropic credential is present)."""
     raw = os.getenv("MIRROR_LLM", "auto").strip().lower()
@@ -53,6 +65,8 @@ class Settings:
     env: str = field(default_factory=lambda: os.getenv("MIRROR_ENV", "development").strip().lower())
     auth_required_flag: str | None = field(default_factory=lambda: os.getenv("MIRROR_AUTH_REQUIRED"))
     demo_enabled_flag: str | None = field(default_factory=lambda: os.getenv("MIRROR_DEMO_ENABLED"))
+    docs_enabled_flag: str | None = field(default_factory=lambda: os.getenv("MIRROR_DOCS_ENABLED"))
+    max_body_bytes: int = field(default_factory=lambda: int(os.getenv("MIRROR_MAX_BODY_BYTES", str(64 * 1024))))
     trust_proxy: bool = field(default_factory=lambda: os.getenv("MIRROR_TRUST_PROXY", "0") == "1")
     access_ttl_seconds: int = field(default_factory=lambda: int(os.getenv("MIRROR_ACCESS_TTL", "900")))
     refresh_ttl_seconds: int = field(default_factory=lambda: int(os.getenv("MIRROR_REFRESH_TTL", str(30 * 86400))))
@@ -68,13 +82,28 @@ class Settings:
 
     @property
     def demo_enabled(self) -> bool:
-        return self.demo_enabled_flag != "0"
+        """Fictional demo data. Off by default in production; MIRROR_DEMO_ENABLED=1 turns it on explicitly."""
+        if self.demo_enabled_flag in {"0", "1"}:
+            return self.demo_enabled_flag == "1"
+        return not self.is_production
+
+    @property
+    def docs_enabled(self) -> bool:
+        """Swagger UI, ReDoc and /openapi.json. Off by default in production; MIRROR_DOCS_ENABLED=1 turns them on."""
+        if self.docs_enabled_flag in {"0", "1"}:
+            return self.docs_enabled_flag == "1"
+        return not self.is_production
 
     def validate(self) -> None:
         if self.is_production and self.auth_required_flag == "0":
             raise RuntimeError("MIRROR_AUTH_REQUIRED=0 is not allowed with MIRROR_ENV=production")
         if self.access_ttl_seconds <= 0 or self.refresh_ttl_seconds <= self.access_ttl_seconds:
             raise RuntimeError("token TTLs must satisfy 0 < access < refresh")
+        if not 1024 <= self.max_body_bytes <= 10 * 1024 * 1024:
+            raise RuntimeError("MIRROR_MAX_BODY_BYTES must be between 1 KiB and 10 MiB")
+        if self.is_production and _db_password(self.database_url) in DEV_DB_PASSWORDS:
+            raise RuntimeError("the development database password is not allowed with MIRROR_ENV=production; "
+                               "set POSTGRES_PASSWORD / DATABASE_URL")
 
     @property
     def llm_enabled(self) -> bool:
