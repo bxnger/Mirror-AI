@@ -52,8 +52,10 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(120))
     country: Mapped[str | None] = mapped_column(String(80))
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
+    timezone: Mapped[str | None] = mapped_column(String(64))  # IANA name; NULL = UTC (legacy rows)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
+    credential: Mapped[Credential | None] = relationship(back_populates="user", uselist=False)
     current_profile: Mapped[CurrentProfile | None] = relationship(
         back_populates="user", uselist=False, cascade="all, delete-orphan"
     )
@@ -61,6 +63,45 @@ class User(Base):
         back_populates="user", uselist=False, cascade="all, delete-orphan"
     )
     goals: Mapped[list[Goal]] = relationship(back_populates="user", cascade="all, delete-orphan")
+
+
+# --------------------------------------------------------------------------- accounts
+
+
+class Credential(Base):
+    """Login of a registered account. Users without a credential are legacy anonymous or demo users."""
+
+    __tablename__ = "credentials"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True, index=True)  # stored lower-case
+    password_hash: Mapped[str] = mapped_column(String(255))  # Argon2id, PHC string
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    password_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    user: Mapped[User] = relationship(back_populates="credential")
+
+
+class AuthSession(Base):
+    """One login. Only SHA-256 hashes of the opaque tokens are stored.
+
+    Refresh rotation creates a new row in the same `family_id` and revokes the old one with reason `rotated`;
+    presenting a rotated refresh token again revokes the whole family (reuse detection).
+    """
+
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    family_id: Mapped[str] = mapped_column(String(64), index=True)
+    access_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    refresh_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    access_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    refresh_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoke_reason: Mapped[str | None] = mapped_column(String(20))  # logout|logout_all|rotated|reused|deleted
 
 
 # --------------------------------------------------------------------------- current self

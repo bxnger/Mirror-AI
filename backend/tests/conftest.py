@@ -47,3 +47,12 @@ def client(engine):
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limits():
+    from app.services import auth as auth_service
+
+    auth_service.limiter.reset()
+    yield
+    auth_service.limiter.reset()

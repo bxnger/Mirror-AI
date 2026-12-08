@@ -49,6 +49,32 @@ class Settings:
     llm_model: str = field(default_factory=lambda: os.getenv("MIRROR_LLM_MODEL", "claude-opus-5-5"))
     llm_effort: str = field(default_factory=lambda: os.getenv("MIRROR_LLM_EFFORT", "medium"))
     llm_timeout_seconds: float = field(default_factory=lambda: float(os.getenv("MIRROR_LLM_TIMEOUT", "90")))
+    # accounts / security
+    env: str = field(default_factory=lambda: os.getenv("MIRROR_ENV", "development").strip().lower())
+    auth_required_flag: str | None = field(default_factory=lambda: os.getenv("MIRROR_AUTH_REQUIRED"))
+    demo_enabled_flag: str | None = field(default_factory=lambda: os.getenv("MIRROR_DEMO_ENABLED"))
+    trust_proxy: bool = field(default_factory=lambda: os.getenv("MIRROR_TRUST_PROXY", "0") == "1")
+    access_ttl_seconds: int = field(default_factory=lambda: int(os.getenv("MIRROR_ACCESS_TTL", "900")))
+    refresh_ttl_seconds: int = field(default_factory=lambda: int(os.getenv("MIRROR_REFRESH_TTL", str(30 * 86400))))
+
+    @property
+    def is_production(self) -> bool:
+        return self.env == "production"
+
+    @property
+    def auth_required(self) -> bool:
+        """Legacy anonymous users are refused. Always on in production."""
+        return self.is_production or self.auth_required_flag == "1"
+
+    @property
+    def demo_enabled(self) -> bool:
+        return self.demo_enabled_flag != "0"
+
+    def validate(self) -> None:
+        if self.is_production and self.auth_required_flag == "0":
+            raise RuntimeError("MIRROR_AUTH_REQUIRED=0 is not allowed with MIRROR_ENV=production")
+        if self.access_ttl_seconds <= 0 or self.refresh_ttl_seconds <= self.access_ttl_seconds:
+            raise RuntimeError("token TTLs must satisfy 0 < access < refresh")
 
     @property
     def llm_enabled(self) -> bool:
