@@ -226,18 +226,20 @@ def test_production_blocks_legacy_users(client, monkeypatch):
 def test_demo_users_are_separate_and_public(client, monkeypatch, engine):
     seed = client.post("/api/demo/seed").json()
     monkeypatch.setenv("MIRROR_ENV", "production")
+    monkeypatch.setenv("MIRROR_DEMO_ENABLED", "1")  # demo is off by default in production
     assert client.get(f"/api/users/{seed['user_id']}/twin").status_code == 200
     with engine.connect() as c:
         assert c.execute(select(func.count()).select_from(m.Credential)).scalar() == 0  # demo can't log in
     monkeypatch.setenv("MIRROR_DEMO_ENABLED", "0")
     assert client.post("/api/demo/seed").status_code == 404
     assert client.post("/api/demo/run-all").status_code == 404
+    assert client.get(f"/api/users/{seed['user_id']}/twin").status_code == 404  # demo users go with it
 
 
 def test_production_refuses_disabled_auth():
     with pytest.raises(RuntimeError):
-        Settings(env="production", auth_required_flag="0").validate()
-    Settings(env="production", auth_required_flag=None).validate()
+        Settings(env="production", auth_required_flag="0", database_url="sqlite://").validate()
+    Settings(env="production", auth_required_flag=None, database_url="sqlite://").validate()
 
 
 def test_public_endpoints_need_no_token(client):
@@ -266,15 +268,15 @@ def test_register_rate_limit(client):
 
 
 def test_rate_limiter_window():
-    from app.services.auth import RateLimiter
-    from app.services.errors import AuthError
+    from app.services.auth import RateLimited, RateLimiter
 
     now = [0.0]
     rl = RateLimiter(clock=lambda: now[0])
     for _ in range(3):
         rl.hit("k", 3, 60)
-    with pytest.raises(AuthError):
+    with pytest.raises(RateLimited) as exc:
         rl.hit("k", 3, 60)
+    assert exc.value.retry_after == 61
     now[0] = 61.0
     rl.hit("k", 3, 60)  # window slid
 

@@ -42,6 +42,7 @@ docker compose up --build
 ```
 
 Если порт 8000 занят, задайте другой: `MIRROR_PORT=8080 docker compose up --build`.
+API и PostgreSQL слушают только `127.0.0.1` — с других машин они недоступны (см. чек-лист ниже).
 
 ### AI-объяснения (Claude)
 
@@ -205,6 +206,30 @@ Scenario ──(Comparison)──▶ Decision ──▶ Plan ──▶ PlanTask 
   только в этом режиме.**
 - Миграции: [`docs/migrations.md`](../docs/migrations.md).
 
+### Защита на уровне HTTP
+
+| Мера | Где | Что делает |
+|---|---|---|
+| Лимит тела запроса | `app/security.py` | 413 для тела > 64 КБ (`MIRROR_MAX_BODY_BYTES`), > 32 КБ для `/api/recovery/*`; срабатывает до разбора JSON, в том числе для chunked-запросов без `Content-Length` |
+| Границы полей | `app/schemas.py` | у каждой строки и списка есть максимум; `NaN`/`Infinity` отклоняются; `memory?limit` от 1 до 500 |
+| Ответ 422 | `app/main.py` | указывает поле и причину, но не возвращает присланное значение (раньше пароль из неудачной регистрации возвращался в ответе) |
+| Rate limits | `app/services/auth.py` | вход/регистрация, а также preview, demo, анонимные пользователи и сравнение/Reality Check (могут вызывать LLM). Таблица — в [`docs/auth-contract.md`](../docs/auth-contract.md#5-rate-limits-sliding-window-in-process-memory) |
+| Заголовки | `app/security.py` | `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`; для `/api/*` ещё `Cache-Control: no-store` и строгий CSP; HSTS в production |
+| Production по умолчанию | `app/config.py` | demo и Swagger выключены (включаются явно `MIRROR_DEMO_ENABLED=1`, `MIRROR_DOCS_ENABLED=1`); сервер не стартует с паролем БД `mirror`/`postgres`/`password` |
+| Docker | `Dockerfile`, `docker-compose.yml` | приложение работает не от root; порты API и PostgreSQL открыты только на `127.0.0.1` |
+
+CORS не включён: фронтенд ходит через тот же origin (rewrite `/mirror-api` в Next.js), поэтому чужие сайты
+не могут читать ответы API. CSRF не применим: токен передаётся в заголовке `Authorization`, а не в cookie.
+
+### Чек-лист перед публичным запуском
+
+1. `MIRROR_ENV=production` и свой `POSTGRES_PASSWORD` (длинный случайный) — иначе сервер не стартует.
+2. API за reverse proxy с HTTPS; только тогда `MIRROR_BIND=0.0.0.0`, и `MIRROR_TRUST_PROXY=1`, если прокси
+   передаёт `X-Forwarded-For`.
+3. Один процесс (лимиты хранятся в памяти); для нескольких — общий store (Redis).
+4. `ANTHROPIC_API_KEY` только в переменных окружения сервера, не в репозитории.
+5. Демо для защиты: `MIRROR_DEMO_ENABLED=1` на отдельном демо-стенде, не на пилоте с реальными пользователями.
+
 ## Recovery Preview (P0)
 
 «План учёбы изменился. Что реально сделать сейчас?» — `POST /api/recovery/preview` детерминированно
@@ -231,5 +256,7 @@ Scenario ──(Comparison)──▶ Decision ──▶ Plan ──▶ PlanTask 
 
 * Схема создаётся через `create_all` при старте, а новые nullable-колонки автоматически добавляются в
   существующую базу (`db._add_missing_nullable_columns`). Для продакшена стоит подключить Alembic-миграции.
-* Нет аутентификации: пользователь выбирается по ID (достаточно для демо, не для публичного запуска).
+* В режиме `development` анонимные пользователи доступны любому, кто знает их ID (поток текущего фронтенда
+  до появления входа). Наружу такой сервер не открывать.
+* Rate limits хранятся в памяти одного процесса.
 * Сложная аналитика, долгосрочная история и настройки двойника — третий приоритет, в MVP не входят.

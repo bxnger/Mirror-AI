@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..config import Settings, get_settings
-from .errors import AuthError
+from .errors import AuthError, LoopError
 
 _hasher = PasswordHasher()  # Argon2id, library defaults (RFC 9106 / OWASP recommended profile)
 # verified on unknown emails so a wrong email and a wrong password take the same time
@@ -156,6 +156,8 @@ def authorize_user(db: Session, user_id: int, principal: m.AuthSession | None,
             raise AuthError("Authentication required.", "auth_required")
         raise AuthError("Пользователь не найден.", "not_found", status_code=404)
     if user.is_demo:
+        if not settings.demo_enabled:  # demo switched off: its users disappear with it
+            raise AuthError("Пользователь не найден.", "not_found", status_code=404)
         return user  # fictional data, never linked to an account
     if principal is not None:  # a logged-in account may not browse other (legacy) users
         raise AuthError("Пользователь не найден.", "not_found", status_code=404)
@@ -207,25 +209,44 @@ def delete_user_data(db: Session, user_id: int) -> None:
 # --------------------------------------------------------------------------- rate limiting
 
 
+class RateLimited(Exception):
+    def __init__(self, retry_after: int):
+        super().__init__(retry_after)
+        self.retry_after = retry_after
+
+
 class RateLimiter:
     """Sliding-window limiter in process memory (single-instance pilot; use Redis for several workers)."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, clock: Callable[[], float] = time.monotonic, max_keys: int = 50_000,
+                 max_window_seconds: int = 3600):
         self._clock = clock
         self._hits: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
+        self._max_keys = max_keys
+        self._max_window = max_window_seconds
 
     def hit(self, key: str, limit: int, window_seconds: int) -> None:
+        """Count one request; raise RateLimited when `limit` requests already happened in the window."""
         now = self._clock()
         with self._lock:
+            if key not in self._hits and len(self._hits) >= self._max_keys:
+                self._prune(now)
             q = self._hits.setdefault(key, deque())
             while q and q[0] <= now - window_seconds:
                 q.popleft()
             if len(q) >= limit:
-                retry = max(1, int(q[0] + window_seconds - now) + 1)
-                raise AuthError("Too many attempts. Try again later.", "rate_limited", status_code=429,
-                                headers={"Retry-After": str(retry)})
+                raise RateLimited(max(1, int(q[0] + window_seconds - now) + 1))
             q.append(now)
+
+    def _prune(self, now: float) -> None:
+        """Forget keys with no hit inside the longest window, so many distinct IPs cannot grow memory forever."""
+        stale = [k for k, q in self._hits.items() if not q or q[-1] <= now - self._max_window]
+        for k in stale:
+            del self._hits[k]
+
+    def __len__(self) -> int:
+        return len(self._hits)
 
     def reset(self) -> None:
         with self._lock:
@@ -235,13 +256,28 @@ class RateLimiter:
 limiter = RateLimiter()
 
 LIMITS = {
+    # accounts
     "register_ip": (5, 3600),
     "login_ip_email": (10, 300),
     "login_ip": (30, 300),
     "refresh_ip": (60, 300),
+    # public or expensive endpoints
+    "anon_user_ip": (20, 3600),  # POST /api/users (legacy, development only)
+    "demo_ip": (20, 3600),  # demo seed / run-all / simulate-week: each writes a set of rows
+    "preview_ip": (60, 60),  # POST /api/recovery/preview: public, CPU only
+    "explain_user": (60, 3600),  # compare + reality check: may call the LLM
 }
+AUTH_KINDS = frozenset({"register_ip", "login_ip_email", "login_ip", "refresh_ip"})
 
 
 def check_rate(kind: str, key: str) -> None:
     limit, window = LIMITS[kind]
-    limiter.hit(f"{kind}:{key}", limit, window)
+    try:
+        limiter.hit(f"{kind}:{key}", limit, window)
+    except RateLimited as exc:
+        headers = {"Retry-After": str(exc.retry_after)}
+        if kind in AUTH_KINDS:
+            raise AuthError("Too many attempts. Try again later.", "rate_limited", status_code=429,
+                            headers=headers) from None
+        raise LoopError("Too many requests. Try again later.", status_code=429, code="rate_limited",
+                        headers=headers) from None
